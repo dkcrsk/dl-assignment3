@@ -1,0 +1,22 @@
+# Python
+__pycache__/
+*.pyc
+.venv/
+venv/
+.ipynb_checkpoints/
+
+# Data downloaded by data_trf.py
+*.pkl.gz
+enwik8.gz
+data/
+
+# Experiment tracking / checkpoints
+wandb/
+runs/
+*.pt
+*.pth
+
+# OS / editors
+.DS_Store
+.idea/
+.vscode/
