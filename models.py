@@ -1,7 +1,4 @@
-"""Models for classification (Q2–Q9). Baseline: Person A. Attention/transformer: Person B.
 
-Shape conventions: x is (batch, time, emb); models return logits (batch, numcls).
-"""
 import torch
 from torch import nn
 import torch.nn.functional as F
