@@ -5,15 +5,23 @@ import torch.nn.functional as F
 
 
 class Baseline(nn.Module):
-    """Q2–3: embedding -> global pool over time -> linear."""
+    #Q2-3
 
     def __init__(self, vocab_size, numcls, emb=300, pool="mean"):
         super().__init__()
-        self.pool = pool  # "mean" | "max" | "select"
-        ...
+        self.pool = pool
+        self.embedding = nn.Embedding(vocab_size, emb)
+        self.linear = nn.Linear(emb, numcls)
 
-    def forward(self, x):          # x: (batch, time) long
-        ...                        # return (batch, numcls)
+    def forward(self, x):                  
+        x = self.embedding(x)              
+        if self.pool == "mean":
+            x = x.mean(dim=1)              
+        elif self.pool == "max":
+            x = x.max(dim=1).values       
+        elif self.pool == "select":
+            x = x[:, 0, :]                 
+        return self.linear(x)
 
 
 def simple_self_attention(x):
