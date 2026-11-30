@@ -1,4 +1,4 @@
-"""Person C — GPT-style character model (Q10–14).
+"""GPT-style character model (Q10–14).
 
 Uses TransformerBlock(causal=True) from models.py once Person B has it;
 until then, test the pipeline with a dummy model (embedding -> linear).
