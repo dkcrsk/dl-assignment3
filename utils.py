@@ -3,24 +3,32 @@
 Everyone imports from this file, so push working versions early.
 """
 import torch
+import random
 import torch.nn.functional as F
 
 MAX_LEN = 256
 
-
+#q1
 def pad_batch(seqs, pad_idx, max_len=MAX_LEN):
-    """Q1. Pad a list of integer lists to the same length.
 
-    seqs:    list of lists of ints (one list per sequence)
-    pad_idx: index of the '.pad' token (w2i['.pad'])
-    returns: LongTensor of size (batch, time), time = min(longest seq, max_len)
-    """
-    raise NotImplementedError
+    seqs = [seq[:max_len] for seq in seqs]
+    longest = max(len(seq) for seq in seqs)
+    padded = [seq + [pad_idx] * (longest - len(seq)) for seq in seqs]
+
+    return torch.tensor(padded, dtype=torch.long)
+
 
 
 def batches(x, y, batch_size, pad_idx, shuffle=True):
-    """Yield (inputs, labels) tensors: inputs (batch, time) long, labels (batch,) long."""
-    raise NotImplementedError
+    
+    starts = list(range(0, len(x), batch_size))
+    if shuffle:
+        random.shuffle(starts)
+
+    for i in starts:
+        inputs = pad_batch(x[i:i + batch_size], pad_idx)
+        labels = torch.tensor(y[i:i + batch_size], dtype=torch.long)
+        yield inputs, labels
 
 
 def train(model, x_train, y_train, pad_idx, lr=1e-3, batch_size=64, epochs=1,
