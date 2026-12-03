@@ -1,4 +1,4 @@
-"""Person A — shared data handling and training loop (Q1–3).
+"""shared data handling and training loop (Q1–3).
 
 Everyone imports from this file, so push working versions early.
 """

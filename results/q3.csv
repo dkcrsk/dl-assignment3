@@ -1,0 +1,10 @@
+dataset,pool,lr,batch,epochs,final_val_acc,best_val_acc
+imdb,mean,0.001,64,5,0.832,0.832
+imdb,max,0.001,64,5,0.805,0.805
+imdb,select,0.001,64,5,0.543,0.546
+synth,mean,0.001,64,5,0.496,0.508
+synth,max,0.001,64,5,1.0,1.0
+synth,select,0.001,64,5,0.499,0.501
+xor,mean,0.001,64,5,0.5,0.75
+xor,max,0.001,64,5,1.0,1.0
+xor,select,0.001,64,5,0.499,0.501
