@@ -31,13 +31,39 @@ def batches(x, y, batch_size, pad_idx, shuffle=True):
         yield inputs, labels
 
 
-def train(model, x_train, y_train, pad_idx, lr=1e-3, batch_size=64, epochs=1,
-          device="cpu"):
-    """Train a classifier with Adam + F.cross_entropy. Returns list of losses."""
-    raise NotImplementedError
+def train(model, x_train, y_train, x_val, y_val, pad_idx,
+          lr=1e-3, batch_size=64, epochs=1, device="cpu"):
+    
+    model.to(device)
+    opt = torch.optim.Adam(model.parameters(), lr=lr)
+    accs = []
+
+    for epoch in range(epochs):
+        model.train()
+        for inputs, labels in batches(x_train, y_train, batch_size, pad_idx):
+            inputs, labels = inputs.to(device), labels.to(device)
+
+            out = model(inputs)                    
+            loss = F.cross_entropy(out, labels)    
+
+            opt.zero_grad()                        
+            loss.backward()                        
+            opt.step()                             
+
+        acc = evaluate(model, x_val, y_val, pad_idx, device=device)
+        accs.append(acc)
+        print(f"  epoch {epoch + 1}: loss {loss.item():.3f}, val acc {acc:.3f}")
+
+    return accs
 
 
 @torch.no_grad()
 def evaluate(model, x_val, y_val, pad_idx, batch_size=256, device="cpu"):
-    """Return validation accuracy (argmax over the logits vs. labels)."""
-    raise NotImplementedError
+    
+    model.eval()
+    correct = 0
+    for inputs, labels in batches(x_val, y_val, batch_size, pad_idx, shuffle=False):
+        out = model(inputs.to(device))
+        predictions = out.argmax(dim=1)            
+        correct += (predictions == labels.to(device)).sum().item()
+    return correct / len(y_val)
