@@ -27,7 +27,7 @@ class Baseline(nn.Module):
 def simple_self_attention(x):
     # x: (batch, time, emb)
     raw_weights = torch.bmm(x, x.transpose(1, 2))   # (batch, time, time)
-    weights = F.softmax(raw_weights, dim=2)         # each row sums to 1
+    weights = F.softmax(raw_weights, dim=2)         
     return torch.bmm(weights, x)                    # (batch, time, emb)
 
 
