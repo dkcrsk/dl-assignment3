@@ -2,6 +2,7 @@
 import torch
 from torch import nn
 import torch.nn.functional as F
+import math
 
 
 class Baseline(nn.Module):
@@ -32,16 +33,37 @@ def simple_self_attention(x):
 
 
 class SelfAttention(nn.Module):
-    """Q6: multi-head self-attention with key/query/value projections and 1/sqrt(d) scaling.
-    causal=True is used by Person C (Q11): mask weights above the diagonal with -inf."""
+    #Q6 (causal=True is used in Q11)
 
     def __init__(self, emb, heads=6, causal=False):
         super().__init__()
         assert emb % heads == 0, "emb must be divisible by heads"
-        ...
+        self.heads = heads
+        self.causal = causal
+        self.tokeys = nn.Linear(emb, emb, bias=False)
+        self.toqueries = nn.Linear(emb, emb, bias=False)
+        self.tovalues = nn.Linear(emb, emb, bias=False)
+        self.unifyheads = nn.Linear(emb, emb)
 
-    def forward(self, x):          # (batch, time, emb) -> (batch, time, emb)
-        ...
+    def forward(self, x):                                   # (batch, time, emb)
+        b, t, e = x.size()
+        h = self.heads
+        s = e // h                                          # per-head embedding size
+
+        # split emb into h heads of size s, then move heads next to batch
+        keys = self.tokeys(x).view(b, t, h, s).transpose(1, 2)        # (b, h, t, s)
+        queries = self.toqueries(x).view(b, t, h, s).transpose(1, 2)  # (b, h, t, s)
+        values = self.tovalues(x).view(b, t, h, s).transpose(1, 2)    # (b, h, t, s)
+
+        raw_weights = torch.matmul(queries, keys.transpose(-2, -1)) / math.sqrt(s)  # (b, h, t, t)
+        if self.causal:                                     # no attention to later positions
+            i, j = torch.triu_indices(t, t, offset=1, device=x.device)
+            raw_weights[..., i, j] = float("-inf")
+        weights = F.softmax(raw_weights, dim=-1)            # each row sums to 1
+
+        out = torch.matmul(weights, values)                 # (b, h, t, s)
+        out = out.transpose(1, 2).contiguous().view(b, t, e)  # (b, t, emb)
+        return self.unifyheads(out)
 
 
 class TransformerBlock(nn.Module):
@@ -71,12 +93,14 @@ class AttentionClassifier(nn.Module):
     #Q4-9
 
     def __init__(self, vocab_size, numcls, emb=300, pool="select",
-                 attention="simple", depth=1, max_len=256, pos_emb=False):
+                 attention="simple", heads=6, depth=1, max_len=256, pos_emb=False):
         super().__init__()
         self.pool = pool
         self.attention = attention
         self.max_len = max_len
         self.embedding = nn.Embedding(vocab_size, emb)
+        if attention == "full":
+            self.self_attention = SelfAttention(emb, heads=heads)
         self.linear = nn.Linear(emb, numcls)
 
     def forward(self, x):                      # (batch, time) long
@@ -84,5 +108,8 @@ class AttentionClassifier(nn.Module):
         x = self.embedding(x)                  # (batch, time, emb)
         if self.attention == "simple":
             x = simple_self_attention(x)       # (batch, time, emb)
+        elif self.attention == "full":
+            x = self.self_attention(x)         # (batch, time, emb)
         x = global_pool(x, self.pool)          # (batch, emb)
         return self.linear(x)                  # (batch, numcls)
+    
