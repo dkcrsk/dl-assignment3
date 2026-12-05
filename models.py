@@ -77,6 +77,23 @@ class TransformerBlock(nn.Module):
     def forward(self, x):          # (batch, time, emb) -> (batch, time, emb)
         ...
 
+class Embeddings(nn.Module):
+    #Q8: token embedding + optional position embedding (also used by GPT in Q11)
+
+    def __init__(self, vocab_size, emb, max_len=256, pos_emb=True):
+        super().__init__()
+        self.max_len = max_len
+        self.tokens = nn.Embedding(vocab_size, emb)
+        self.positions = nn.Embedding(max_len, emb) if pos_emb else None
+
+    def forward(self, x):                                   # (batch, time) long
+        t = x.size(1)
+        assert t <= self.max_len, f"sequence length {t} exceeds max_len {self.max_len}"
+        x = self.tokens(x)                                  # (batch, time, emb)
+        if self.positions is not None:
+            positions = self.positions(torch.arange(t, device=x.device))  # (time, emb)
+            x = x + positions[None, :, :]                   # same positions for every instance
+        return x
 
 def global_pool(x, pool):
     # x: (batch, time, emb) -> (batch, emb)
@@ -98,7 +115,7 @@ class AttentionClassifier(nn.Module):
         self.pool = pool
         self.attention = attention
         self.max_len = max_len
-        self.embedding = nn.Embedding(vocab_size, emb)
+        self.embedding = Embeddings(vocab_size, emb, max_len=max_len, pos_emb=pos_emb)
         if attention == "full":
             self.self_attention = SelfAttention(emb, heads=heads)
         self.linear = nn.Linear(emb, numcls)
