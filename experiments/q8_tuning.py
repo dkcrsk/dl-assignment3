@@ -18,7 +18,7 @@ SETTINGS = {
     # max_epochs: upper limit; patience: stop after this many epochs without improvement
     "xor":   dict(loader=load_xor,        max_epochs=50,  patience=10, seeds=[0, 1, 2]),
 }
-device = "mps" if torch.backends.mps.is_available() else "cpu"
+device = "cuda" if torch.cuda.is_available() else "mps" if torch.backends.mps.is_available() else "cpu"
 print("device:", device)
 
 

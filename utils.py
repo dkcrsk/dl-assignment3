@@ -67,3 +67,8 @@ def evaluate(model, x_val, y_val, pad_idx, batch_size=256, device="cpu"):
         predictions = out.argmax(dim=1)            
         correct += (predictions == labels.to(device)).sum().item()
     return correct / len(y_val)
+
+def warmup_scheduler(opt, warmup_steps):
+    # linear learning-rate warmup from 0 to the full rate over warmup_steps, then constant.
+    # call scheduler.step() after every opt.step()
+    return torch.optim.lr_scheduler.LambdaLR(opt, lambda step: min(1.0, (step + 1) / warmup_steps))

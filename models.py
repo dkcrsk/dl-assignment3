@@ -67,15 +67,26 @@ class SelfAttention(nn.Module):
 
 
 class TransformerBlock(nn.Module):
-    """Q9: attention + residual + layernorm + feedforward (4*emb hidden, ReLU) + residual
-    + layernorm, with dropout."""
+    #Q9 (causal=True is used in Q11)
 
     def __init__(self, emb, heads=6, ff_mult=4, dropout=0.1, causal=False):
         super().__init__()
-        ...
+        self.attention = SelfAttention(emb, heads=heads, causal=causal)
+        self.norm1 = nn.LayerNorm(emb)
+        self.norm2 = nn.LayerNorm(emb)
+        self.ff = nn.Sequential(
+            nn.Linear(emb, ff_mult * emb),
+            nn.ReLU(),
+            nn.Linear(ff_mult * emb, emb),
+        )
+        self.dropout = nn.Dropout(dropout)
 
-    def forward(self, x):          # (batch, time, emb) -> (batch, time, emb)
-        ...
+    def forward(self, x):                                   # (batch, time, emb)
+        x = self.norm1(self.attention(x) + x)               # attention + residual, then layer norm
+        x = self.dropout(x)
+        x = self.norm2(self.ff(x) + x)                      # feedforward + residual, then layer norm
+        x = self.dropout(x)
+        return x                                            # (batch, time, emb)
 
 class Embeddings(nn.Module):
     #Q8: token embedding + optional position embedding (also used by GPT in Q11)
@@ -110,7 +121,7 @@ class AttentionClassifier(nn.Module):
     #Q4-9
 
     def __init__(self, vocab_size, numcls, emb=300, pool="select",
-                 attention="simple", heads=6, depth=1, max_len=256, pos_emb=False):
+                 attention="simple", heads=6, depth=1, max_len=256, pos_emb=False, dropout=0.1):
         super().__init__()
         self.pool = pool
         self.attention = attention
@@ -118,6 +129,9 @@ class AttentionClassifier(nn.Module):
         self.embedding = Embeddings(vocab_size, emb, max_len=max_len, pos_emb=pos_emb)
         if attention == "full":
             self.self_attention = SelfAttention(emb, heads=heads)
+        elif attention == "transformer":
+            self.blocks = nn.Sequential(
+                *[TransformerBlock(emb, heads=heads, dropout=dropout) for _ in range(depth)])
         self.linear = nn.Linear(emb, numcls)
 
     def forward(self, x):                      # (batch, time) long
@@ -127,6 +141,8 @@ class AttentionClassifier(nn.Module):
             x = simple_self_attention(x)       # (batch, time, emb)
         elif self.attention == "full":
             x = self.self_attention(x)         # (batch, time, emb)
+        elif self.attention == "transformer":
+            x = self.blocks(x)                 # (batch, time, emb)
         x = global_pool(x, self.pool)          # (batch, emb)
         return self.linear(x)                  # (batch, numcls)
     

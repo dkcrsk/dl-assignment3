@@ -9,7 +9,7 @@ ATTENTION = "full"
 LR = 1e-3
 BATCH = 64
 EPOCHS = 5
-device = "mps" if torch.backends.mps.is_available() else "cpu"
+device = "cuda" if torch.cuda.is_available() else "mps" if torch.backends.mps.is_available() else "cpu"
 print("device:", device)
 
 (x_train, y_train), (x_val, y_val), (i2w, w2i), numcls = load_imdb(final=False)
