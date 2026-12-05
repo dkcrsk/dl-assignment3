@@ -1,0 +1,3 @@
+dataset,attention,pool,lr,batch,epochs,final_val_acc,best_val_acc
+imdb,full,select,0.001,64,5,0.827,0.83
+imdb,full,max,0.001,64,5,0.803,0.83
