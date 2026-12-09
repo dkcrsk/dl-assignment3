@@ -87,6 +87,28 @@ init:  [e teacher ) quic] uto.unk.startgjpq.padwjsa.unktkw.unk(nkwl.startawfweoq
 2000:  [walks for the sh] ort man . a busy businessman ran but a nice businesswoman walks ( to a engaged businesswoman ) . the bear hiked . a nice mouse ran .
 \end{minted}
 
+\emph{Tuning.} To choose the learning rate and batch size, we ran a short sweep of 2000 batches per setting. Since one batch of the full model takes about 0.65 seconds (see question 13), we used the smaller model of question 13 (1.8 million parameters) and the 5 million training characters of question 13, and a warmup of 200 batches, so that the peak learning rate is reached during the run. The validation loss was computed over $300 \times 32$ slices, so differences of about 0.01 bits are within the noise.
+
+\begin{table}[H]
+\centering
+\begin{tabular}{ccccc}
+\hline
+Learning rate & Batch size & Val.\ after 1000 & Val.\ after 2000 & Time (s) \\
+\hline
+0.0001 & 32 & 2.318 & 0.728 & 129 \\
+0.0003 & 32 & 0.628 & 0.592 & 131 \\
+0.001  & 32 & 0.563 & 0.577 & 129 \\
+0.003  & 32 & 0.563 & 0.579 & 127 \\
+0.0003 & 16 & 0.752 & 0.581 & 75 \\
+0.0003 & 64 & 0.610 & 0.571 & 230 \\
+\hline
+\end{tabular}
+\caption{Validation loss (bits per character) of the learning rate and batch size sweep (2000 batches each).}
+\label{tab:q12_tuning}
+\end{table}
+
+\noindent With learning rate 0.0001, the model learns clearly slower: it is still at 2.3 bits after 1000 batches. Learning rates 0.001 and 0.003 converge fastest, but they do not improve between 1000 and 2000 batches, and with 0.003 the samples contained long runs of closing brackets (\texttt{) ) ) ) ) quickly ) ) ) ) )}), which suggests that this learning rate is at the edge of stability. A larger batch gives a slightly lower loss after the same number of batches, but it also sees more data and takes longer per batch: batch size 64 takes three times as long as batch size 16 for 0.01 bits less. After 2000 batches, all settings except 0.0001 are within about 0.02 bits of each other. We therefore kept learning rate 0.0003 and batch size 32 for the long runs: it is close to the best setting, and a safer choice than 0.003 for long training.
+
 \paragraph{question 13}
 \emph{Sampling.} We slice a random seed of $S = 16$ characters from the validation data, pass the sequence through the model, sample the next character from the logits at the last position with the \texttt{sample} function of the assignment, append it and repeat. If the sequence grows longer than the context, we only pass the last \texttt{context} characters.
 
@@ -112,11 +134,11 @@ def generate(model, seed, length=200, temperature=1.0, context=256):
 \begin{table}[H]
 \centering
 \small
-\begin{tabular}{rcp{0.66\linewidth}}
+\begin{tabular}{rcp{0.6\linewidth}}
 \hline
 Batch & Validation (bits) & Sample (seed in brackets) \\
 \hline
-0      & 5.353 & \texttt{[n walks . a koal]o.endsj.unkc.endkcy(.unkig.unkw m(.unkfr)eqihnc...} \\
+0      & 5.353 & \texttt{[n walks . a koal]o.endsj.unkc.endkcy( .unkig.unkw m(.unkfr)eqihnc...} \\
 10\,000 & 0.568 & \texttt{[ile a quick mous]e went on the spectacular judge quickly ) . a judge runs for a cat . the koala runs ( but the spectacular bear ran to the systematic lawyer ) .} \\
 20\,000 & 0.569 & \texttt{[fly . the willow]y dog ran with a businessman . a nice woman hiked but a person went briefly briefly impatiently briefly .} \\
 30\,000 & 0.541 & \texttt{[the person goes ]( while a man walks but a businessman walked but the judge ran ( while a person ran ( with a spectacular businesswoman ) quickly ) .} \\
@@ -135,7 +157,29 @@ Batch & Validation (bits) & Sample (seed in brackets) \\
 \label{fig:q13}
 \end{figure}
 
-\noindent As the validation loss goes down from 5.35 to 0.57 bits, the samples change from random characters, including the special tokens \texttt{.pad} and \texttt{.unk}, to sentences of real words from the grammar. Most of this happens early: the training loss shows that the model first learns which characters are frequent (about 2.8 bits after 500 batches), and then words and sentences (0.68 bits after 2000 batches). After 10\,000 batches, the validation loss stays between 0.54 and 0.57 bits, and the samples consist of grammatical sentences. (A closing bracket without an opening one, as in the sample at 10\,000 batches, can belong to a bracket that was opened before the seed.) We think that this plateau is close to the best possible loss on this data: the grammar chooses many words at random, such as the adjectives and nouns, and no model can predict these choices. The gradient norm dropped from 1.6 to about 0.1 and stayed stable, so clipping was only active at the start of training.
+\noindent Most of the learning happens in the first 10\,000 batches, between two of these checkpoints. To show how the samples improve, we repeated the start of the run with the same settings and computed the validation loss ($300 \times 32$ slices) and a sample at earlier points (Table~\ref{tab:q13_early}).
+
+\begin{table}[H]
+\centering
+\small
+\begin{tabular}{rcp{0.6\linewidth}}
+\hline
+Batch & Validation (bits) & Sample (shortened) \\
+\hline
+0     & 5.014 & \texttt{doutom.kjdq.padw.iy)thw.unk(qkwq...} \\
+100   & 4.043 & \texttt{c r.unk oeoo .padtleh.unk s klhi mw(n akcik e ac brayiu a bbe h lhorn.startqoa wt} \\
+250   & 3.039 & \texttt{. a koala walus ( bue . parhen ts we woery . anque r bu walhedan abus wa a the wale bud} \\
+500   & 2.724 & \texttt{briefly quickly wy ( knsy . ed anogealked r ( ) wogoa the be a pa bust thened . . . won} \\
+1000  & 2.608 & \texttt{hiked . the . a gories the . the while a rericker bun . a e the buninyskly businessinesmpesswomar} \\
+2000  & 0.628 & \texttt{while the dog walks impatiently . the koala hiked but a nice lawyer went while the gorgeous judge goes with a uick engaged to man .} \\
+5000  & 0.571 & \texttt{a busy lawyer went ( but the man goes while a busy man ran to a busy woman ) . a engineer hiked ( for the cat ) briefly .} \\
+\hline
+\end{tabular}
+\caption{Validation loss and samples (temperature 1.0) in the first 5000 batches of a repeated run of question 13.}
+\label{tab:q13_early}
+\end{table}
+
+\noindent The samples become less random step by step as the loss goes down. At initialization (5.0 bits), the output is a uniform mix of all characters, including the special tokens \texttt{.pad} and \texttt{.unk}. After 100 batches (4.0 bits), the model has learned the character frequencies: mostly lowercase letters and spaces, but no words. After 250 batches (3.0 bits), the special tokens are almost gone and short frequent words appear (\texttt{a koala}, \texttt{the}), together with word-like fragments (\texttt{walus}, \texttt{walhedan}). Between 500 and 1000 batches (2.7--2.6 bits), most words are correct, but the order is not, and long words are misspelled (\texttt{businessinesmpesswomar}). Between 1000 and 2000 batches, the loss drops sharply to 0.63 bits, and the samples become sentences with the structure of the grammar (\texttt{the koala hiked but a nice lawyer went}), with only a few character errors (\texttt{uick}). After 5000 batches (0.57 bits), the samples are grammatical, including nested brackets. After 10\,000 batches, the validation loss stays between 0.54 and 0.57 bits, and the samples consist of grammatical sentences. (A closing bracket without an opening one, as in the sample at 10\,000 batches, can belong to a bracket that was opened before the seed.) We think that this plateau is close to the best possible loss on this data: the grammar chooses many words at random, such as the adjectives and nouns, and no model can predict these choices. The gradient norm dropped from 1.6 to about 0.1 and stayed stable, so clipping was only active at the start of training.
 
 \paragraph{question 14}
 \emph{Setup.} For the full training run, we used the model and data of question 13 and trained for 100\,000 batches (about 2 hours). After the warmup of 2000 batches, we decreased the learning rate to 0 with a cosine schedule, so that the model makes smaller steps at the end of training. As suggested, the loss is computed per token (\texttt{reduction="sum"} divided by the number of tokens). Since TensorBoard was not installed, we logged the losses and samples to CSV files and plotted them ourselves. The main steps of the training loop are:
@@ -195,7 +239,7 @@ Batch & Train & Validation & Train & Validation \\
 \label{fig:q14_overfit}
 \end{figure}
 
-\emph{Limitations.} We tuned only the amount of training data. The learning rate (0.0003), batch size (32), warmup and clipping were not tuned, and we used a smaller model than suggested because of the training time on our laptop. Since the validation loss reached its plateau after 10\,000 batches, a larger model or longer training would probably not lower the loss much, but it might reduce the bracket errors.
+\emph{Limitations.} We tuned the amount of training data, the learning rate and the batch size (question 12), but only in short runs of 2000 batches, and not the warmup or the clipping. We also used a smaller model than suggested because of the training time on our laptop. Since the validation loss reached its plateau after 10\,000 batches, a larger model or longer training would probably not lower the loss much, but it might reduce the bracket errors.
 
 
 % ============================================================================================
@@ -226,13 +270,14 @@ assert not torch.allclose(a[0, 10:], c[0, 10:])         # positions 10-19 do
 
 \begin{table}[H]
 \centering
+\resizebox{\linewidth}{!}{%
 \begin{tabular}{cccccccccccc}
 \hline
 Batch ($\times 1000$) & 0 & 10 & 20 & 30 & 40 & 50 & 60 & 70 & 80 & 90 & 100 \\
 \hline
 Bits & 5.162 & 0.551 & 0.555 & 0.557 & 0.552 & 0.557 & 0.556 & 0.552 & 0.560 & 0.568 & 0.554 \\
 \hline
-\end{tabular}
+\end{tabular}}
 \caption{Validation loss during the full run of question 14.}
 \end{table}
 
