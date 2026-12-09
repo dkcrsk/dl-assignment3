@@ -1,0 +1,248 @@
+% ============================================================================================
+% PART A: paste this over the "% TODO" paragraphs of questions 10-14 in the Answers section.
+% Figures: upload report/figures/*.png to a folder "figures" in the Overleaf project.
+% ============================================================================================
+
+\paragraph{question 10}
+The toy data is one long tensor of $N$ character indices. To slice out $b$ instances of length $l$ without a loop, we draw $b$ random start indices between $0$ and $N-l$, add the offsets $0, \dots, l-1$ to each of them, and index the data with the resulting (b, l) matrix of indices in one operation.
+
+\begin{minted}{python}
+@torch.no_grad()
+def sample_batch(data, batch_size, length):
+    starts = torch.randint(0, data.size(0) - length + 1, (batch_size,))  # (b,)
+    idx = starts[:, None] + torch.arange(length)[None, :]                # (b, l)
+    return data[idx].long()                                              # (b, l)
+\end{minted}
+
+\noindent The decorator \texttt{@torch.no\_grad()} ensures that sampling a batch never becomes a node in the computation graph. In the training loop, we sample slices of length $L+1$ and split them into the input and the target, which is the input shifted one character to the left:
+
+\begin{minted}{python}
+def input_target(data, batch_size, context, device="cpu"):
+    b = sample_batch(data, batch_size, context + 1).to(device)
+    return b[:, :-1], b[:, 1:]                       # input, target: (b, L)
+\end{minted}
+
+\paragraph{question 11}
+\emph{Model.} The autoregressive model reuses the components of questions 8 and 9: token and position embeddings, followed by a stack of transformer blocks. Compared to the classifier, it has no global pool. A final linear layer maps the vector at every position to one logit per character, so the output has size (batch, time, vocab). As before, the softmax is applied in the loss.
+
+\begin{minted}{python}
+class GPT(nn.Module):
+    def __init__(self, vocab_size, emb=300, heads=6, depth=6, context=256, dropout=0.1):
+        super().__init__()
+        self.context = context
+        self.embedding = Embeddings(vocab_size, emb, max_len=context, pos_emb=True)
+        self.blocks = nn.Sequential(*[TransformerBlock(emb, heads=heads, dropout=dropout, causal=True) for _ in range(depth)])
+        self.toprobs = nn.Linear(emb, vocab_size)
+
+    def forward(self, x):          # (batch, time)
+        x = self.embedding(x)      # (batch, time, emb): tokens + positions
+        x = self.blocks(x)         # (batch, time, emb): causal self-attention
+        return self.toprobs(x)     # (batch, time, vocab): logits
+\end{minted}
+
+\emph{Masking.} The self-attention of question 6 has a \texttt{causal} option. In our implementation, the raw weights have size (batch, heads, time, time), where row $i$ belongs to the query at position $i$ and column $j$ to the key at position $j$. Position $i$ may only attend to positions $j \le i$, so we set all entries above the diagonal ($j > i$) to $-\infty$ before the softmax. After the softmax, these entries are exactly 0.
+
+\begin{minted}{python}
+raw_weights = torch.matmul(queries, keys.transpose(-2, -1)) / math.sqrt(s)  # (b, h, t, t)
+if self.causal:
+    i, j = torch.triu_indices(t, t, offset=1, device=x.device)  # indices above the diagonal
+    raw_weights[..., i, j] = float("-inf")
+weights = F.softmax(raw_weights, dim=-1)
+\end{minted}
+
+\noindent \texttt{offset=1} excludes the diagonal, so every position can still attend to itself. The indexing \texttt{[..., i, j]} treats the batch and head dimensions as batch dimensions, so the same mask is applied to every instance and every head.
+
+\emph{Loss.} \texttt{F.cross\_entropy} expects the class dimension second, so we transpose the logits from (batch, time, vocab) to (batch, vocab, time). Following question 14, we sum the loss and divide by the number of tokens, so that the loss is per character:
+
+\begin{minted}{python}
+def lm_loss(logits, target):     # logits: (b, t, vocab), target: (b, t)
+    return F.cross_entropy(logits.transpose(1, 2), target, reduction="sum") / target.numel()
+\end{minted}
+
+\emph{Checks.} To test the mask, we changed the token at position 10 of a sequence and compared the outputs of an untrained model before and after the change. The outputs at positions 0--9 were identical, while those from position 10 onwards changed (Appendix~\ref{app:q11}).
+
+\paragraph{question 12}
+\emph{Implementation.} We sample a batch of random slices from the validation data, exactly as for training, but compute the loss only for the target at the last position, where the model sees the full context. We average over 1000 batches of 32 slices and convert from nats to bits by dividing by $\ln 2$.
+
+\begin{minted}{python}
+@torch.no_grad()
+def validation_bits(model, data, context=256, batch_size=32, num_batches=1000, device="cpu"):
+    model.eval()                                            # no dropout
+    total, n = 0.0, 0
+    for _ in range(num_batches):
+        x, y = input_target(data, batch_size, context, device)
+        logits = model(x)[:, -1, :]                         # last position: (b, vocab)
+        total += F.cross_entropy(logits, y[:, -1], reduction="sum").item()  # nats
+        n += y.size(0)
+    model.train()
+    return total / n / math.log(2)                          # bits per character
+\end{minted}
+
+\emph{Setup.} We used the suggested settings: context 256, embedding size 300, 6 heads, 6 blocks and dropout 0.1 (6.6 million parameters). We trained with Adam, learning rate 0.0003, batch size 32, a linear warmup of the learning rate over 2000 batches and gradient clipping at norm 1.0.
+
+\emph{Results.} At initialization, the validation loss was \textbf{5.46 bits} per character. This is close to, but slightly above, the 4.95 bits ($\log_2 31$) of a uniform guess over the 31 characters, since the random initial weights do not give exactly uniform predictions. After 2000 batches, the validation loss dropped to \textbf{0.59 bits}. The samples show the same difference (seeds in brackets):
+
+\begin{minted}{text}
+init:  [e teacher ) quic] uto.unk.startgjpq.padwjsa.unktkw.unk(nkwl.startawfweoqweymgts...
+2000:  [walks for the sh] ort man . a busy businessman ran but a nice businesswoman walks ( to a engaged businesswoman ) . the bear hiked . a nice mouse ran .
+\end{minted}
+
+\paragraph{question 13}
+\emph{Sampling.} We slice a random seed of $S = 16$ characters from the validation data, pass the sequence through the model, sample the next character from the logits at the last position with the \texttt{sample} function of the assignment, append it and repeat. If the sequence grows longer than the context, we only pass the last \texttt{context} characters.
+
+\begin{minted}{python}
+@torch.no_grad()
+def generate(model, seed, length=200, temperature=1.0, context=256):
+    model.eval()
+    seq = seed.long()                                           # (S,)
+    for _ in range(length):
+        logits = model(seq[-context:][None, :])                 # (1, time, vocab)
+        nxt = sample(logits[0, -1, :], temperature)             # next character
+        seq = torch.cat([seq, nxt.view(1)])
+    model.train()
+    return seq
+\end{minted}
+
+\emph{Setup.} One batch with the settings of question 12 took about 0.65 seconds on our laptop (Apple M-series GPU), so 50\,000 batches would have taken about 9 hours. We therefore used a smaller model: embedding size 192, 6 heads, 4 blocks, context 128 and dropout 0.1 (1.8 million parameters, about 0.07 seconds per batch). The training settings were the same as in question 12. Every 10\,000 batches, we computed the validation loss over $1000 \times 32 = 32\,000$ slices and generated 200 characters.
+
+\emph{Training data.} In our first run on the default toy data (100\,000 characters), the validation loss was lowest after 10\,000 batches and then increased, while the training loss kept decreasing: the model memorized the training text (see question 14). Since the data comes from a grammar, we can generate as much of it as we want, so we generated 5 million training characters with \texttt{load\_toy(ntrain=5\_000\_000)}. The results below use this data.
+
+\emph{Results.} Table~\ref{tab:q13} shows the validation loss and a sample every 10\,000 batches, and Figure~\ref{fig:q13} the loss and gradient norm curves.
+
+\begin{table}[H]
+\centering
+\small
+\begin{tabular}{rcp{0.66\linewidth}}
+\hline
+Batch & Validation (bits) & Sample (seed in brackets) \\
+\hline
+0      & 5.353 & \texttt{[n walks . a koal]o.endsj.unkc.endkcy(.unkig.unkw m(.unkfr)eqihnc...} \\
+10\,000 & 0.568 & \texttt{[ile a quick mous]e went on the spectacular judge quickly ) . a judge runs for a cat . the koala runs ( but the spectacular bear ran to the systematic lawyer ) .} \\
+20\,000 & 0.569 & \texttt{[fly . the willow]y dog ran with a businessman . a nice woman hiked but a person went briefly briefly impatiently briefly .} \\
+30\,000 & 0.541 & \texttt{[the person goes ]( while a man walks but a businessman walked but the judge ran ( while a person ran ( with a spectacular businesswoman ) quickly ) .} \\
+40\,000 & 0.566 & \texttt{[n walked quickly] . the engineer runs while a spectacular judge ran with the reluctant koala . a gorgeous koala walked for the man .} \\
+50\,000 & 0.561 & \texttt{[ businesswoman )] . the reluctant businessman walks . a judge walked . a mouse runs to the woman . the gorgeous businessman runs ( while the man hiked while a person goes for the cat ) .} \\
+\hline
+\end{tabular}
+\caption{Validation loss and samples (temperature 1.0) during the 50\,000 batches of question 13.}
+\label{tab:q13}
+\end{table}
+
+\begin{figure}[H]
+\centering
+\includegraphics[width=\linewidth]{figures/q13_curves.png}
+\caption{Question 13. Left: training loss (all positions, averaged over 100 batches) and validation loss (last position). Right: gradient norm before clipping.}
+\label{fig:q13}
+\end{figure}
+
+\noindent As the validation loss goes down from 5.35 to 0.57 bits, the samples change from random characters, including the special tokens \texttt{.pad} and \texttt{.unk}, to sentences of real words from the grammar. Most of this happens early: the training loss shows that the model first learns which characters are frequent (about 2.8 bits after 500 batches), and then words and sentences (0.68 bits after 2000 batches). After 10\,000 batches, the validation loss stays between 0.54 and 0.57 bits, and the samples consist of grammatical sentences. (A closing bracket without an opening one, as in the sample at 10\,000 batches, can belong to a bracket that was opened before the seed.) We think that this plateau is close to the best possible loss on this data: the grammar chooses many words at random, such as the adjectives and nouns, and no model can predict these choices. The gradient norm dropped from 1.6 to about 0.1 and stayed stable, so clipping was only active at the start of training.
+
+\paragraph{question 14}
+\emph{Setup.} For the full training run, we used the model and data of question 13 and trained for 100\,000 batches (about 2 hours). After the warmup of 2000 batches, we decreased the learning rate to 0 with a cosine schedule, so that the model makes smaller steps at the end of training. As suggested, the loss is computed per token (\texttt{reduction="sum"} divided by the number of tokens). Since TensorBoard was not installed, we logged the losses and samples to CSV files and plotted them ourselves. The main steps of the training loop are:
+
+\begin{minted}{python}
+for step in range(1, num_batches + 1):
+    x, y = input_target(train_data, batch_size, model.context, device)
+    loss = lm_loss(model(x), y)                                         # per token
+    opt.zero_grad()
+    loss.backward()
+    gnorm = nn.utils.clip_grad_norm_(model.parameters(), clip)          # clip at 1.0
+    opt.step()
+    scheduler.step()                                                    # warmup + cosine decay
+\end{minted}
+
+\emph{Results.} Figure~\ref{fig:q14} shows the curves. The validation loss reached 0.55 bits after 10\,000 batches and stayed between 0.55 and 0.57 bits for the rest of the run. After training, we computed the validation loss over $3000 \times 32 = 96\,000$ slices: \textbf{0.557 bits} per character. The training loss (0.58 bits) is slightly higher than the validation loss, because it is averaged over all positions, including the first positions of each slice, where the model has little context, and because dropout is active during training.
+
+\begin{figure}[H]
+\centering
+\includegraphics[width=\linewidth]{figures/q14_curves.png}
+\caption{Question 14, 100\,000 batches on 5 million training characters. Left: training and validation loss. Right: gradient norm before clipping.}
+\label{fig:q14}
+\end{figure}
+
+\noindent Two samples of the final model at temperature 1.0 (more samples are in Appendix~\ref{app:q14}):
+
+\begin{minted}{text}
+[ickly ) . the wi]llowy mouse walks at a spectacular koala . the reluctant bunny walks ( for the willowy man ) . the bunny went ( at the gorgeous businesswoman ) . a lawyer walked ( for the willowy koala ) . a synthetic lawyer walks .
+[woman walked for] the bunny . a person ran ( but a synthetic man runs ) . the spectacular judge ran ( but a lawyer ran ( while a woman runs ( while the spectacular mouse walks ) ) ) . a spectacular businesswoman went .
+\end{minted}
+
+\noindent To measure how close the samples are to the data, we wrote a parser for the toy grammar and checked every complete sentence in 20 samples of 400 characters. At temperature 1.0, \textbf{96.1\%} of 128 sentences were grammatical, and at temperature 0.5, 83.3\% of 60 sentences. Almost all errors were unmatched brackets in deeply nested clauses, for example four opening brackets and only three closing ones. To close the right number of brackets, the model has to count how many are still open, possibly over a long distance, which is harder than producing the local word patterns. At temperature 0.5, the model prefers likely continuations, which led to longer chains of nested clauses (\texttt{( while ... ( while ...}), and therefore to more bracket errors.
+
+\emph{Overfitting with the default data.} Our first full run used the default 100\,000 training characters and 200\,000 batches. Table~\ref{tab:q14_overfit} and Figure~\ref{fig:q14_overfit} compare it with the run above. On the small data set, the training loss decreased to 0.13 bits, while the validation loss increased from 0.60 bits after 10\,000 batches to 2.48 bits. The model memorized the training text and became overconfident about the random choices of the grammar, which costs many bits whenever the validation data makes a different choice. Interestingly, its samples still looked grammatical. With 5 million characters, the model sees each character only about $100\,000 \times 32 \times 128 / 5\,000\,000 \approx 80$ times during training, instead of about 8000 times in the first run ($200\,000 \times 32 \times 128 / 100\,000$), and training and validation loss stayed close together.
+
+\begin{table}[H]
+\centering
+\begin{tabular}{rcccc}
+\hline
+ & \multicolumn{2}{c}{100\,000 characters} & \multicolumn{2}{c}{5 million characters} \\
+Batch & Train & Validation & Train & Validation \\
+\hline
+10\,000  & 0.554 & 0.595 & 0.591 & 0.551 \\
+50\,000  & 0.192 & 1.806 & 0.586 & 0.557 \\
+100\,000 & 0.153 & 2.199 & 0.584 & 0.554 \\
+200\,000 & 0.132 & 2.477 & --    & --    \\
+\hline
+\end{tabular}
+\caption{Training and validation loss (bits per character) of the full run on the default toy data and on 5 million characters.}
+\label{tab:q14_overfit}
+\end{table}
+
+\begin{figure}[H]
+\centering
+\includegraphics[width=\linewidth]{figures/q14_curves_overfit.png}
+\caption{First full run on the default 100\,000 training characters (200\,000 batches): the validation loss increases after 10\,000 batches while the training loss keeps decreasing.}
+\label{fig:q14_overfit}
+\end{figure}
+
+\emph{Limitations.} We tuned only the amount of training data. The learning rate (0.0003), batch size (32), warmup and clipping were not tuned, and we used a smaller model than suggested because of the training time on our laptop. Since the validation loss reached its plateau after 10\,000 batches, a larger model or longer training would probably not lower the loss much, but it might reduce the bracket errors.
+
+
+% ============================================================================================
+% PART B: paste this at the end of the Appendix section (after the Question 9 subsection).
+% ============================================================================================
+
+\subsection{Question 11}
+\label{app:q11}
+
+Sanity checks for questions 10 and 11 (\texttt{experiments/q11\_test.py}):
+
+\begin{minted}{python}
+x, y = input_target(train, 4, 8)
+assert torch.equal(x[:, 1:], y[:, :-1])          # target = input shifted left
+
+model = GPT(vocab, emb=60, heads=6, depth=2, context=20).eval()
+x = sample_batch(val, 1, 20)
+x2 = x.clone(); x2[0, 10] = (x2[0, 10] + 1) % vocab   # change the token at position 10
+a, c = model(x), model(x2)
+assert torch.allclose(a[0, :10], c[0, :10], atol=1e-6)  # positions 0-9 do not see it
+assert not torch.allclose(a[0, 10:], c[0, 10:])         # positions 10-19 do
+\end{minted}
+
+\subsection{Question 14}
+\label{app:q14}
+
+\emph{Validation loss during training.} Validation loss in bits per character every 10\,000 batches of the run of question 14 (5 million characters):
+
+\begin{table}[H]
+\centering
+\begin{tabular}{cccccccccccc}
+\hline
+Batch ($\times 1000$) & 0 & 10 & 20 & 30 & 40 & 50 & 60 & 70 & 80 & 90 & 100 \\
+\hline
+Bits & 5.162 & 0.551 & 0.555 & 0.557 & 0.552 & 0.557 & 0.556 & 0.552 & 0.560 & 0.568 & 0.554 \\
+\hline
+\end{tabular}
+\caption{Validation loss during the full run of question 14.}
+\end{table}
+
+\emph{Samples of the final model.} Seeds in brackets, 300 generated characters, shortened.
+
+\begin{minted}{text}
+T=1.0  [cher runs while ]a engaged teacher hiked but a willowy lawyer ran ( for the synthetic bear ) impatiently ) ) . the mouse walked . a spectacular engineer hiked . the engaged judge went ( at the nice person ) .
+T=1.0  [ngaged lawyer hi]ked ( while a engineer runs ( to a synthetic cat ) ) ) ) . the reluctant teacher walks ( while the gorgeous judge went ( while a businessman walked impatiently ) ) . a willowy bunny walks .
+T=0.5  [ar judge goes fo]r the businessman . a synthetic businessman hiked . the willowy bunny ran ( at a businesswoman ) . a spectacular bunny ran . the short judge ran ( while a busy engineer walked ( but the businessman walks ) ) .
+T=0.5  [luctant koala ra]n ( on a reluctant person ) . a gorgeous person walks while a synthetic bunny walked ( while a systematic bunny walked ( while the short bear walked ( but the short bunny goes on a gorgeous woman ) ) ) .
+\end{minted}
+
+\noindent Note that some closing brackets at the start of a sample belong to brackets that were opened in the seed or before it.
