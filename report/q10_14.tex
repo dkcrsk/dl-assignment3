@@ -9,9 +9,12 @@ The toy data is one long tensor of $N$ character indices. To slice out $b$ insta
 \begin{minted}{python}
 @torch.no_grad()
 def sample_batch(data, batch_size, length):
-    starts = torch.randint(0, data.size(0) - length + 1, (batch_size,))  # (b,)
-    idx = starts[:, None] + torch.arange(length)[None, :]                # (b, l)
-    return data[idx].long()                                              # (b, l)
+    n = data.size(0)
+    # (b,): random start indices
+    starts = torch.randint(0, n - length + 1, (batch_size,))
+    # (b, l): start index + offsets 0, ..., l-1
+    idx = starts[:, None] + torch.arange(length)[None, :]
+    return data[idx].long()                  # (b, l)
 \end{minted}
 
 \noindent The decorator \texttt{@torch.no\_grad()} ensures that sampling a batch never becomes a node in the computation graph. In the training loop, we sample slices of length $L+1$ and split them into the input and the target, which is the input shifted one character to the left:
@@ -19,7 +22,7 @@ def sample_batch(data, batch_size, length):
 \begin{minted}{python}
 def input_target(data, batch_size, context, device="cpu"):
     b = sample_batch(data, batch_size, context + 1).to(device)
-    return b[:, :-1], b[:, 1:]                       # input, target: (b, L)
+    return b[:, :-1], b[:, 1:]          # input, target: (b, L)
 \end{minted}
 
 \paragraph{question 11}
@@ -27,25 +30,32 @@ def input_target(data, batch_size, context, device="cpu"):
 
 \begin{minted}{python}
 class GPT(nn.Module):
-    def __init__(self, vocab_size, emb=300, heads=6, depth=6, context=256, dropout=0.1):
+    def __init__(self, vocab_size, emb=300, heads=6, depth=6,
+                 context=256, dropout=0.1):
         super().__init__()
         self.context = context
-        self.embedding = Embeddings(vocab_size, emb, max_len=context, pos_emb=True)
-        self.blocks = nn.Sequential(*[TransformerBlock(emb, heads=heads, dropout=dropout, causal=True) for _ in range(depth)])
+        self.embedding = Embeddings(vocab_size, emb,
+                                    context, pos_emb=True)
+        self.blocks = nn.Sequential(*[
+            TransformerBlock(emb, heads, dropout=dropout,
+                             causal=True)
+            for _ in range(depth)])
         self.toprobs = nn.Linear(emb, vocab_size)
 
-    def forward(self, x):          # (batch, time)
-        x = self.embedding(x)      # (batch, time, emb): tokens + positions
-        x = self.blocks(x)         # (batch, time, emb): causal self-attention
-        return self.toprobs(x)     # (batch, time, vocab): logits
+    def forward(self, x):       # (batch, time)
+        x = self.embedding(x)   # (batch, time, emb)
+        x = self.blocks(x)      # (batch, time, emb)
+        return self.toprobs(x)  # (batch, time, vocab): logits
 \end{minted}
 
 \emph{Masking.} The self-attention of question 6 has a \texttt{causal} option. In our implementation, the raw weights have size (batch, heads, time, time), where row $i$ belongs to the query at position $i$ and column $j$ to the key at position $j$. Position $i$ may only attend to positions $j \le i$, so we set all entries above the diagonal ($j > i$) to $-\infty$ before the softmax. After the softmax, these entries are exactly 0.
 
 \begin{minted}{python}
-raw_weights = torch.matmul(queries, keys.transpose(-2, -1)) / math.sqrt(s)  # (b, h, t, t)
+raw_weights = torch.matmul(queries, keys.transpose(-2, -1))
+raw_weights = raw_weights / math.sqrt(s)    # (b, h, t, t)
 if self.causal:
-    i, j = torch.triu_indices(t, t, offset=1, device=x.device)  # indices above the diagonal
+    # indices of the entries above the diagonal
+    i, j = torch.triu_indices(t, t, offset=1, device=x.device)
     raw_weights[..., i, j] = float("-inf")
 weights = F.softmax(raw_weights, dim=-1)
 \end{minted}
@@ -55,8 +65,11 @@ weights = F.softmax(raw_weights, dim=-1)
 \emph{Loss.} \texttt{F.cross\_entropy} expects the class dimension second, so we transpose the logits from (batch, time, vocab) to (batch, vocab, time). Following question 14, we sum the loss and divide by the number of tokens, so that the loss is per character:
 
 \begin{minted}{python}
-def lm_loss(logits, target):     # logits: (b, t, vocab), target: (b, t)
-    return F.cross_entropy(logits.transpose(1, 2), target, reduction="sum") / target.numel()
+def lm_loss(logits, target):
+    # logits: (b, t, vocab) -> (b, vocab, t), target: (b, t)
+    loss = F.cross_entropy(logits.transpose(1, 2), target,
+                           reduction="sum")
+    return loss / target.numel()
 \end{minted}
 
 \emph{Checks.} To test the mask, we changed the token at position 10 of a sequence and compared the outputs of an untrained model before and after the change. The outputs at positions 0--9 were identical, while those from position 10 onwards changed (Appendix~\ref{app:q11}).
@@ -66,16 +79,19 @@ def lm_loss(logits, target):     # logits: (b, t, vocab), target: (b, t)
 
 \begin{minted}{python}
 @torch.no_grad()
-def validation_bits(model, data, context=256, batch_size=32, num_batches=1000, device="cpu"):
-    model.eval()                                            # no dropout
+def validation_bits(model, data, context=256, batch_size=32,
+                    num_batches=1000, device="cpu"):
+    model.eval()                      # no dropout
     total, n = 0.0, 0
     for _ in range(num_batches):
         x, y = input_target(data, batch_size, context, device)
-        logits = model(x)[:, -1, :]                         # last position: (b, vocab)
-        total += F.cross_entropy(logits, y[:, -1], reduction="sum").item()  # nats
+        logits = model(x)[:, -1, :]   # (b, vocab)
+        loss = F.cross_entropy(logits, y[:, -1],
+                               reduction="sum")
+        total += loss.item()          # nats
         n += y.size(0)
     model.train()
-    return total / n / math.log(2)                          # bits per character
+    return total / n / math.log(2)    # bits per character
 \end{minted}
 
 \emph{Setup.} We used the suggested settings: context 256, embedding size 300, 6 heads, 6 blocks and dropout 0.1 (6.6 million parameters). We trained with Adam, learning rate 0.0003, batch size 32, a linear warmup of the learning rate over 2000 batches and gradient clipping at norm 1.0.
@@ -83,7 +99,7 @@ def validation_bits(model, data, context=256, batch_size=32, num_batches=1000, d
 \emph{Results.} At initialization, the validation loss was \textbf{5.46 bits} per character. This is close to, but slightly above, the 4.95 bits ($\log_2 31$) of a uniform guess over the 31 characters, since the random initial weights do not give exactly uniform predictions. After 2000 batches, the validation loss dropped to \textbf{0.59 bits}. The samples show the same difference (seeds in brackets):
 
 \begin{minted}{text}
-init:  [e teacher ) quic] uto.unk.startgjpq.padwjsa.unktkw.unk(nkwl.startawfweoqweymgts...
+init:  [e teacher ) quic] uto.unk.startgjpq.padwjsa.unktkw...
 2000:  [walks for the sh] ort man . a busy businessman ran but a nice businesswoman walks ( to a engaged businesswoman ) . the bear hiked . a nice mouse ran .
 \end{minted}
 
@@ -107,19 +123,20 @@ Learning rate & Batch size & Val.\ after 1000 & Val.\ after 2000 & Time (s) \\
 \label{tab:q12_tuning}
 \end{table}
 
-\noindent With learning rate 0.0001, the model learns clearly slower: it is still at 2.3 bits after 1000 batches. Learning rates 0.001 and 0.003 converge fastest, but they do not improve between 1000 and 2000 batches, and with 0.003 the samples contained long runs of closing brackets (\texttt{) ) ) ) ) quickly ) ) ) ) )}), which suggests that this learning rate is at the edge of stability. A larger batch gives a slightly lower loss after the same number of batches, but it also sees more data and takes longer per batch: batch size 64 takes three times as long as batch size 16 for 0.01 bits less. After 2000 batches, all settings except 0.0001 are within about 0.02 bits of each other. We therefore kept learning rate 0.0003 and batch size 32 for the long runs: it is close to the best setting, and a safer choice than 0.003 for long training.
+\noindent With learning rate 0.0001, the model learns clearly slower: it is still at 2.3 bits after 1000 batches. Learning rates 0.001 and 0.003 converge fastest, but they do not improve between 1000 and 2000 batches, and with 0.003 the samples contained long runs of closing brackets, such as \mbox{\texttt{quickly ) ) ) ) )}}, which suggests that this learning rate is at the edge of stability. A larger batch gives a slightly lower loss after the same number of batches, but it also sees more data and takes longer per batch: batch size 64 takes three times as long as batch size 16 for 0.01 bits less. After 2000 batches, all settings except 0.0001 are within about 0.02 bits of each other. We therefore kept learning rate 0.0003 and batch size 32 for the long runs: it is close to the best setting, and a safer choice than 0.003 for long training.
 
 \paragraph{question 13}
 \emph{Sampling.} We slice a random seed of $S = 16$ characters from the validation data, pass the sequence through the model, sample the next character from the logits at the last position with the \texttt{sample} function of the assignment, append it and repeat. If the sequence grows longer than the context, we only pass the last \texttt{context} characters.
 
 \begin{minted}{python}
 @torch.no_grad()
-def generate(model, seed, length=200, temperature=1.0, context=256):
+def generate(model, seed, length=200, temperature=1.0,
+             context=256):
     model.eval()
-    seq = seed.long()                                           # (S,)
+    seq = seed.long()                             # (S,)
     for _ in range(length):
-        logits = model(seq[-context:][None, :])                 # (1, time, vocab)
-        nxt = sample(logits[0, -1, :], temperature)             # next character
+        logits = model(seq[-context:][None, :])  # (1,t,vocab)
+        nxt = sample(logits[0, -1, :], temperature)
         seq = torch.cat([seq, nxt.view(1)])
     model.train()
     return seq
@@ -186,13 +203,15 @@ Batch & Validation (bits) & Sample (shortened) \\
 
 \begin{minted}{python}
 for step in range(1, num_batches + 1):
-    x, y = input_target(train_data, batch_size, model.context, device)
-    loss = lm_loss(model(x), y)                                         # per token
+    x, y = input_target(train_data, batch_size, model.context,
+                        device)
+    loss = lm_loss(model(x), y)        # per token
     opt.zero_grad()
     loss.backward()
-    gnorm = nn.utils.clip_grad_norm_(model.parameters(), clip)          # clip at 1.0
+    # clip at 1.0, returns the norm before clipping
+    gnorm = nn.utils.clip_grad_norm_(model.parameters(), clip)
     opt.step()
-    scheduler.step()                                                    # warmup + cosine decay
+    scheduler.step()                   # warmup + cosine decay
 \end{minted}
 
 \emph{Results.} Figure~\ref{fig:q14} shows the curves. The validation loss reached 0.55 bits after 10\,000 batches and stayed between 0.55 and 0.57 bits for the rest of the run. After training, we computed the validation loss over $3000 \times 32 = 96\,000$ slices: \textbf{0.557 bits} per character. The training loss (0.58 bits) is slightly higher than the validation loss, because it is averaged over all positions, including the first positions of each slice, where the model has little context, and because dropout is active during training.
@@ -253,14 +272,16 @@ Sanity checks for questions 10 and 11 (\texttt{experiments/q11\_test.py}):
 
 \begin{minted}{python}
 x, y = input_target(train, 4, 8)
-assert torch.equal(x[:, 1:], y[:, :-1])          # target = input shifted left
+assert torch.equal(x[:, 1:], y[:, :-1])   # shifted by one
 
 model = GPT(vocab, emb=60, heads=6, depth=2, context=20).eval()
 x = sample_batch(val, 1, 20)
-x2 = x.clone(); x2[0, 10] = (x2[0, 10] + 1) % vocab   # change the token at position 10
+x2 = x.clone()
+x2[0, 10] = (x2[0, 10] + 1) % vocab   # change position 10
 a, c = model(x), model(x2)
-assert torch.allclose(a[0, :10], c[0, :10], atol=1e-6)  # positions 0-9 do not see it
-assert not torch.allclose(a[0, 10:], c[0, 10:])         # positions 10-19 do
+# positions 0-9 do not see the change, positions 10-19 do
+assert torch.allclose(a[0, :10], c[0, :10], atol=1e-6)
+assert not torch.allclose(a[0, 10:], c[0, 10:])
 \end{minted}
 
 \subsection{Question 14}
@@ -270,24 +291,25 @@ assert not torch.allclose(a[0, 10:], c[0, 10:])         # positions 10-19 do
 
 \begin{table}[H]
 \centering
-\resizebox{\linewidth}{!}{%
-\begin{tabular}{cccccccccccc}
+\begin{tabular}{rc|rc}
 \hline
-Batch ($\times 1000$) & 0 & 10 & 20 & 30 & 40 & 50 & 60 & 70 & 80 & 90 & 100 \\
+Batch & Bits & Batch & Bits \\
 \hline
-Bits & 5.162 & 0.551 & 0.555 & 0.557 & 0.552 & 0.557 & 0.556 & 0.552 & 0.560 & 0.568 & 0.554 \\
+0       & 5.162 & 60\,000  & 0.556 \\
+10\,000 & 0.551 & 70\,000  & 0.552 \\
+20\,000 & 0.555 & 80\,000  & 0.560 \\
+30\,000 & 0.557 & 90\,000  & 0.568 \\
+40\,000 & 0.552 & 100\,000 & 0.554 \\
+50\,000 & 0.557 &          &       \\
 \hline
-\end{tabular}}
+\end{tabular}
 \caption{Validation loss during the full run of question 14.}
 \end{table}
 
-\emph{Samples of the final model.} Seeds in brackets, 300 generated characters, shortened.
+\emph{Samples of the final model.} Seeds in brackets, 300 generated characters, shortened. Note that some closing brackets at the start of a sample belong to brackets that were opened in the seed or before it.
 
 \begin{minted}{text}
-T=1.0  [cher runs while ]a engaged teacher hiked but a willowy lawyer ran ( for the synthetic bear ) impatiently ) ) . the mouse walked . a spectacular engineer hiked . the engaged judge went ( at the nice person ) .
-T=1.0  [ngaged lawyer hi]ked ( while a engineer runs ( to a synthetic cat ) ) ) ) . the reluctant teacher walks ( while the gorgeous judge went ( while a businessman walked impatiently ) ) . a willowy bunny walks .
-T=0.5  [ar judge goes fo]r the businessman . a synthetic businessman hiked . the willowy bunny ran ( at a businesswoman ) . a spectacular bunny ran . the short judge ran ( while a busy engineer walked ( but the businessman walks ) ) .
+T=1.0  [cher runs while ]a engaged teacher hiked but a willowy lawyer ran ( for the synthetic bear ) impatiently ) ) . the mouse walked . a spectacular engineer hiked .
+T=0.5  [ar judge goes fo]r the businessman . a synthetic businessman hiked . the willowy bunny ran ( at a businesswoman ) . a spectacular bunny ran .
 T=0.5  [luctant koala ra]n ( on a reluctant person ) . a gorgeous person walks while a synthetic bunny walked ( while a systematic bunny walked ( while the short bear walked ( but the short bunny goes on a gorgeous woman ) ) ) .
 \end{minted}
-
-\noindent Note that some closing brackets at the start of a sample belong to brackets that were opened in the seed or before it.
